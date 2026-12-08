@@ -1,4 +1,4 @@
-import { verifySupabaseToken } from "../lib/supabaseAuth.js";
+import { authenticateWithSupabaseToken } from "../lib/supabaseAuth.js";
 
 function extractToken(socket) {
   const authToken = socket.handshake.auth?.token;
@@ -21,12 +21,16 @@ export async function socketAuth(socket, next) {
       return next(new Error("Authentication error: Missing token"));
     }
 
-    const user = await verifySupabaseToken(token);
-    if (!user?.id) {
-      return next(new Error("Authentication error: Invalid token payload"));
-    }
+    const { supabase, user, profile } =
+      await authenticateWithSupabaseToken(token);
 
-    socket.data.user = user;
+    socket.data.user = {
+      id: user.id,
+      email: user.email,
+      role: profile.role,
+      full_name: profile.full_name,
+    };
+    socket.data.supabase = supabase;
     return next();
   } catch (err) {
     return next(

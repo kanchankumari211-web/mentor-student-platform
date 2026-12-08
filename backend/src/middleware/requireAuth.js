@@ -1,4 +1,4 @@
-import { createUserSupabaseClient } from "../lib/supabaseAuth.js";
+import { authenticateWithSupabaseToken } from "../lib/supabaseAuth.js";
 
 export async function requireAuth(req, res, next) {
   try {
@@ -12,48 +12,18 @@ export async function requireAuth(req, res, next) {
       return res.status(401).json({ error: "Missing authorization token." });
     }
 
-    const supabase = createUserSupabaseClient(token);
-    const { data, error: authError } = await supabase.auth.getUser(token);
-
-    if (authError || !data?.user) {
-      return res.status(401).json({
-        error: `Unauthorized: ${authError?.message || "Invalid or expired token"}`,
-      });
-    }
-
-    const user = {
-      id: data.user.id,
-      email: data.user.email ?? null,
-      role: data.user.user_metadata?.role ?? null,
-    };
-
-    const { data: profile, error: profileError } = await supabase
-      .from("profiles")
-      .select("id, email, full_name, role")
-      .eq("id", user.id)
-      .maybeSingle();
-
-    if (profileError) {
-      console.error("Profile lookup error:", profileError);
-      return res.status(500).json({
-        error: `Failed to fetch user profile: ${profileError.message}`,
-      });
-    }
-
-    if (!profile) {
-      return res.status(403).json({
-        error:
-          "User profile not found in public.profiles. Ensure the schema SQL was applied before signup or backfill the user row.",
-      });
-    }
+    const { supabase, user, profile } =
+      await authenticateWithSupabaseToken(token);
 
     req.user = user;
     req.profile = profile;
     req.supabase = supabase;
     return next();
   } catch (err) {
-    return res.status(401).json({
-      error: `Unauthorized: ${err?.message || "Invalid or expired token"}`,
+    const status = err?.status || 401;
+    const prefix = status === 401 ? "Unauthorized: " : "";
+    return res.status(status).json({
+      error: `${prefix}${err?.message || "Invalid or expired token"}`,
     });
   }
 }

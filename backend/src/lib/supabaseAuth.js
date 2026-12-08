@@ -1,60 +1,5 @@
 import { createClient } from "@supabase/supabase-js";
-import { createRemoteJWKSet, decodeProtectedHeader, jwtVerify } from "jose";
 import { env } from "../config/env.js";
-
-const jwks = env.supabaseUrl
-  ? createRemoteJWKSet(
-      new URL(`${env.supabaseUrl}/auth/v1/.well-known/jwks.json`)
-    )
-  : null;
-
-const supabase =
-  env.supabaseUrl && env.supabaseAnonKey
-    ? createClient(env.supabaseUrl, env.supabaseAnonKey)
-    : null;
-
-export async function verifySupabaseToken(token) {
-  const { alg } = decodeProtectedHeader(token);
-
-  if (alg === "HS256" && env.supabaseJwtSecret) {
-    const secret = new TextEncoder().encode(env.supabaseJwtSecret);
-    const { payload } = await jwtVerify(token, secret, {
-      audience: "authenticated",
-    });
-    return {
-      id: payload.sub,
-      email: payload.email ?? null,
-      role: payload.user_metadata?.role ?? null,
-    };
-  }
-
-  if (alg !== "HS256" && jwks) {
-    const { payload } = await jwtVerify(token, jwks, {
-      audience: "authenticated",
-    });
-    return {
-      id: payload.sub,
-      email: payload.email ?? null,
-      role: payload.user_metadata?.role ?? null,
-    };
-  }
-
-  if (supabase) {
-    const { data, error } = await supabase.auth.getUser(token);
-    if (error || !data.user) {
-      throw new Error(error?.message || "Invalid Supabase token");
-    }
-    return {
-      id: data.user.id,
-      email: data.user.email ?? null,
-      role: data.user.user_metadata?.role ?? null,
-    };
-  }
-
-  throw new Error(
-    "Missing Supabase verification config (SUPABASE_JWT_SECRET or SUPABASE_URL + SUPABASE_ANON_KEY)"
-  );
-}
 
 export function createUserSupabaseClient(accessToken) {
   if (!env.supabaseUrl || !env.supabaseAnonKey) {
@@ -69,4 +14,45 @@ export function createUserSupabaseClient(accessToken) {
       },
     },
   });
+}
+
+export async function authenticateWithSupabaseToken(token) {
+  const supabase = createUserSupabaseClient(token);
+  const { data, error: authError } = await supabase.auth.getUser(token);
+
+  if (authError || !data?.user) {
+    const err = new Error(authError?.message || "Invalid or expired token");
+    err.status = 401;
+    throw err;
+  }
+
+  const user = {
+    id: data.user.id,
+    email: data.user.email ?? null,
+    role: data.user.user_metadata?.role ?? null,
+  };
+
+  const { data: profile, error: profileError } = await supabase
+    .from("profiles")
+    .select("id, email, full_name, role")
+    .eq("id", user.id)
+    .maybeSingle();
+
+  if (profileError) {
+    const err = new Error(
+      `Failed to fetch user profile: ${profileError.message}`
+    );
+    err.status = 500;
+    throw err;
+  }
+
+  if (!profile) {
+    const err = new Error(
+      "User profile not found in public.profiles. Ensure the schema SQL was applied before signup or backfill the user row."
+    );
+    err.status = 403;
+    throw err;
+  }
+
+  return { supabase, user, profile };
 }

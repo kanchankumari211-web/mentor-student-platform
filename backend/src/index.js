@@ -5,6 +5,7 @@ import { Server } from "socket.io";
 import { env } from "./config/env.js";
 import { socketAuth } from "./middleware/socketAuth.js";
 import sessionsRouter from "./routes/sessions.js";
+import { registerSessionHandlers } from "./socket/sessionHandlers.js";
 
 const app = express();
 app.use(cors({ origin: env.frontendUrl, credentials: true }));
@@ -26,16 +27,9 @@ const io = new Server(server, {
   },
 });
 
+app.locals.io = io;
 io.use(socketAuth);
-
-io.on("connection", (socket) => {
-  console.log(`Socket connected: ${socket.id} (user: ${socket.data.user.id})`);
-  socket.emit("authenticated", { user: socket.data.user });
-
-  socket.on("disconnect", (reason) => {
-    console.log(`Socket disconnected: ${socket.id} (${reason})`);
-  });
-});
+registerSessionHandlers(io);
 
 server.listen(env.port, () => {
   console.log(`Backend server listening on http://localhost:${env.port}`);

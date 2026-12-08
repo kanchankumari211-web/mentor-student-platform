@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import express from "express";
 import { env } from "../config/env.js";
 import { requireAuth } from "../middleware/requireAuth.js";
+import { endSessionSockets } from "../socket/sessionHandlers.js";
 
 const router = express.Router();
 
@@ -213,6 +214,8 @@ router.post("/:id/end", async (req, res) => {
       error: updateError?.message || "Failed to end session.",
     });
   }
+
+  endSessionSockets(req.app.locals.io, id);
 
   return res.json({ session: formatSession(updated) });
 });
