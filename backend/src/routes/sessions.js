@@ -111,6 +111,55 @@ router.get("/:id", async (req, res) => {
   return res.json({ session: formatSession(data) });
 });
 
+// GET /api/sessions/:id/messages - last 50 messages for session participants
+router.get("/:id/messages", async (req, res) => {
+  const { id } = req.params;
+  if (!isValidUuid(id)) {
+    return res.status(400).json({ error: "Invalid session ID." });
+  }
+
+  const { data: session, error: sessionError } = await req.supabase
+    .from("sessions")
+    .select("id")
+    .eq("id", id)
+    .maybeSingle();
+
+  if (sessionError) {
+    return res.status(500).json({ error: sessionError.message });
+  }
+
+  if (!session) {
+    return res.status(404).json({
+      error: "Session not found or you are not a participant.",
+    });
+  }
+
+  const { data: rows, error } = await req.supabase
+    .from("messages")
+    .select(
+      "id, sender_id, content, is_system, created_at, sender:profiles!messages_sender_id_fkey(full_name, email, role)"
+    )
+    .eq("session_id", id)
+    .order("created_at", { ascending: false })
+    .limit(50);
+
+  if (error) {
+    return res.status(500).json({ error: error.message });
+  }
+
+  const messages = (rows || []).reverse().map((row) => ({
+    id: row.id,
+    sender_id: row.sender_id,
+    sender_name:
+      row.sender?.full_name || row.sender?.email || row.sender?.role || "User",
+    content: row.content,
+    created_at: row.created_at,
+    is_system: Boolean(row.is_system),
+  }));
+
+  return res.json({ messages });
+});
+
 // POST /api/sessions/:id/join - student joins via link (max 2 participants)
 router.post("/:id/join", async (req, res) => {
   const { id } = req.params;

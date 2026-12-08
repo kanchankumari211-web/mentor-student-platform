@@ -11,12 +11,48 @@ const ALLOWED_LANGUAGES = new Set([
   "css",
 ]);
 
+const MAX_MESSAGE_LENGTH = 1000;
+const RATE_LIMIT_MAX = 5;
+const RATE_LIMIT_WINDOW_MS = 3000;
+
 // In-memory store per active session:
 // sessionId -> { code: string, language: string, onlineUsers: Map<userId, { userId, role, fullName, sockets: Set<string> }> }
 const sessionStates = new Map();
 
+// Per-user sliding window timestamps for chat rate limiting: userId -> number[]
+const messageRateMap = new Map();
+
 function getRoomName(sessionId) {
   return `session:${sessionId}`;
+}
+
+function getDisplayName(user) {
+  return user?.full_name || user?.email || user?.role || "User";
+}
+
+function createSystemMessage(content) {
+  return {
+    id: `sys-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    sender_id: null,
+    sender_name: "System",
+    content,
+    created_at: new Date().toISOString(),
+    is_system: true,
+  };
+}
+
+function isRateLimited(userId) {
+  const now = Date.now();
+  const timestamps = (messageRateMap.get(userId) || []).filter(
+    (ts) => now - ts < RATE_LIMIT_WINDOW_MS
+  );
+  if (timestamps.length >= RATE_LIMIT_MAX) {
+    messageRateMap.set(userId, timestamps);
+    return true;
+  }
+  timestamps.push(now);
+  messageRateMap.set(userId, timestamps);
+  return false;
 }
 
 function getOnlineUsersList(state) {
@@ -36,32 +72,44 @@ function removeSocketFromSession(io, socket) {
   const state = sessionStates.get(sessionId);
   if (!state) return;
 
-  const userId = socket.data.user?.id;
+  const user = socket.data.user;
+  const userId = user?.id;
   const entry = userId ? state.onlineUsers.get(userId) : null;
+  let userWentOffline = false;
+
   if (entry) {
     entry.sockets.delete(socket.id);
     if (entry.sockets.size === 0) {
       state.onlineUsers.delete(userId);
+      userWentOffline = true;
     }
   }
 
-  socket.leave(getRoomName(sessionId));
+  const room = getRoomName(sessionId);
+  socket.leave(room);
   socket.data.sessionId = null;
 
-  io.to(getRoomName(sessionId)).emit("presence-update", {
+  io.to(room).emit("presence-update", {
     onlineUsers: getOnlineUsersList(state),
   });
+
+  if (userWentOffline) {
+    io.to(room).emit(
+      "new-message",
+      createSystemMessage(`${getDisplayName(user)} left`)
+    );
+  }
 }
 
 export function endSessionSockets(io, sessionId) {
   const room = getRoomName(sessionId);
+  sessionStates.delete(sessionId);
   if (io) {
     io.to(room).emit("session-ended", { sessionId });
     setTimeout(() => {
       io.in(room).disconnectSockets(true);
     }, 50);
   }
-  sessionStates.delete(sessionId);
 }
 
 export function registerSessionHandlers(io) {
@@ -113,7 +161,6 @@ export function registerSessionHandlers(io) {
           return;
         }
 
-        // Leave previous room if socket switched sessions
         if (socket.data.sessionId && socket.data.sessionId !== sessionId) {
           removeSocketFromSession(io, socket);
         }
@@ -131,33 +178,72 @@ export function registerSessionHandlers(io) {
           sessionStates.set(sessionId, state);
         }
 
+        const { data: historyRows, error: historyError } =
+          await socket.data.supabase
+            .from("messages")
+            .select(
+              "id, sender_id, content, is_system, created_at, sender:profiles!messages_sender_id_fkey(full_name, email, role)"
+            )
+            .eq("session_id", sessionId)
+            .order("created_at", { ascending: false })
+            .limit(50);
+
+        if (historyError) {
+          console.error("Failed to fetch chat history:", historyError.message);
+        }
+
+        const messages = (historyRows || [])
+          .reverse()
+          .map((row) => ({
+            id: row.id,
+            sender_id: row.sender_id,
+            sender_name:
+              row.sender?.full_name ||
+              row.sender?.email ||
+              row.sender?.role ||
+              "User",
+            content: row.content,
+            created_at: row.created_at,
+            is_system: Boolean(row.is_system),
+          }));
+
         const room = getRoomName(sessionId);
         socket.join(room);
         socket.data.sessionId = sessionId;
 
         const existingUser = state.onlineUsers.get(user.id);
+        let userNewlyJoined = false;
         if (existingUser) {
           existingUser.sockets.add(socket.id);
         } else {
+          userNewlyJoined = true;
           state.onlineUsers.set(user.id, {
             userId: user.id,
             role: user.role,
-            fullName: user.full_name || user.email || user.role,
+            fullName: getDisplayName(user),
             sockets: new Set([socket.id]),
           });
         }
 
         const onlineUsers = getOnlineUsersList(state);
 
-        // Send latest code, language, and presence to the joining socket
+        // Send latest code, language, presence, and last 50 messages to the joining socket
         socket.emit("session-state", {
           code: state.code,
           language: state.language,
           onlineUsers,
+          messages,
         });
 
         // Notify everyone in the room of updated presence
         io.to(room).emit("presence-update", { onlineUsers });
+
+        if (userNewlyJoined) {
+          io.to(room).emit(
+            "new-message",
+            createSystemMessage(`${getDisplayName(user)} joined`)
+          );
+        }
 
         if (typeof ack === "function") {
           ack({ ok: true, code: state.code, language: state.language });
@@ -205,6 +291,108 @@ export function registerSessionHandlers(io) {
         language,
         senderId: user.id,
       });
+    });
+
+    socket.on("send-message", async (payload, ack) => {
+      const replyError = (message) => {
+        if (typeof ack === "function") {
+          ack({ error: message });
+        } else {
+          socket.emit("chat-error", { message });
+        }
+      };
+
+      try {
+        const sessionId = payload?.sessionId;
+        const rawContent = payload?.content;
+
+        if (
+          !sessionId ||
+          !UUID_REGEX.test(sessionId) ||
+          socket.data.sessionId !== sessionId
+        ) {
+          return replyError("You are not connected to this session.");
+        }
+
+        if (typeof rawContent !== "string") {
+          return replyError("Message must be text.");
+        }
+
+        const content = rawContent.trim();
+        if (!content) {
+          return replyError("Message cannot be empty.");
+        }
+
+        if (content.length > MAX_MESSAGE_LENGTH) {
+          return replyError(
+            `Message cannot exceed ${MAX_MESSAGE_LENGTH} characters.`
+          );
+        }
+
+        if (isRateLimited(user.id)) {
+          return replyError(
+            "Too many messages sent. Please wait a few seconds."
+          );
+        }
+
+        // Verify participant membership and that session is not ended
+        const { data: session, error: sessionError } =
+          await socket.data.supabase
+            .from("sessions")
+            .select("id, mentor_id, student_id, status")
+            .eq("id", sessionId)
+            .maybeSingle();
+
+        if (sessionError) {
+          return replyError(`Failed to verify session: ${sessionError.message}`);
+        }
+
+        const isParticipant =
+          session &&
+          (session.mentor_id === user.id || session.student_id === user.id);
+
+        if (!isParticipant) {
+          return replyError("You are not a participant in this session.");
+        }
+
+        if (session.status === "ended") {
+          return replyError("Cannot send messages after the session has ended.");
+        }
+
+        const { data: saved, error: insertError } = await socket.data.supabase
+          .from("messages")
+          .insert({
+            session_id: sessionId,
+            sender_id: user.id,
+            content,
+            is_system: false,
+          })
+          .select("id, sender_id, content, created_at")
+          .single();
+
+        if (insertError || !saved) {
+          return replyError(
+            insertError?.message || "Failed to save message."
+          );
+        }
+
+        const messagePayload = {
+          id: saved.id,
+          sender_id: saved.sender_id,
+          sender_name: getDisplayName(user),
+          content: saved.content,
+          created_at: saved.created_at,
+          is_system: false,
+        };
+
+        io.to(getRoomName(sessionId)).emit("new-message", messagePayload);
+
+        if (typeof ack === "function") {
+          ack({ ok: true, message: messagePayload });
+        }
+      } catch (err) {
+        replyError(err?.message || "Failed to send message.");
+      }
     });
 
     socket.on("disconnect", (reason) => {
