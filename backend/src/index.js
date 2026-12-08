@@ -4,6 +4,7 @@ import express from "express";
 import { Server } from "socket.io";
 import { env } from "./config/env.js";
 import { socketAuth } from "./middleware/socketAuth.js";
+import sessionsRouter from "./routes/sessions.js";
 
 const app = express();
 app.use(cors({ origin: env.frontendUrl, credentials: true }));
@@ -12,6 +13,8 @@ app.use(express.json());
 app.get("/health", (_req, res) => {
   res.json({ status: "ok" });
 });
+
+app.use("/api/sessions", sessionsRouter);
 
 const server = http.createServer(app);
 
