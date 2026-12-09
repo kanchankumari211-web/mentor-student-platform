@@ -22,7 +22,10 @@ A real-time 1-on-1 mentorship web platform where a mentor and a student can join
 ### 1. Supabase Database & Auth
 
 1. Create a project in [Supabase](https://supabase.com/).
-2. Open **SQL Editor** in the Supabase dashboard and run `supabase/schema.sql`.
+2. Open **SQL Editor** in the Supabase dashboard and run:
+   - `supabase/schema.sql`
+   - `supabase/migrations/002_session_management.sql`
+   - `supabase/migrations/003_authenticated_grants.sql` (grants `USAGE` on `public`, `SELECT`/`INSERT`/`UPDATE` on `profiles`, `sessions`, `messages`, and `EXECUTE` on `join_session` to the `authenticated` role)
 3. Copy your project URL, anon key, and JWT secret from **Project Settings**.
 
 ### 2. Backend (`/backend`)

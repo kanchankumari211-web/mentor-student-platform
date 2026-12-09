@@ -94,7 +94,14 @@ function LoginForm() {
 
       <p className="mt-6 text-center text-sm text-slate-400">
         Don&apos;t have an account?{" "}
-          <Link href="/signup" className="text-indigo-400 hover:underline">
+        <Link
+          href={
+            nextPath !== "/dashboard"
+              ? `/signup?next=${encodeURIComponent(nextPath)}`
+              : "/signup"
+          }
+          className="text-indigo-400 hover:underline"
+        >
           Sign up
         </Link>
       </p>

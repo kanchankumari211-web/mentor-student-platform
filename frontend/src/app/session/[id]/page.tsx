@@ -2,6 +2,8 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import LogoutButton from "@/components/LogoutButton";
+import SessionRoom from "@/components/SessionRoom";
+import type { Profile, UserRole } from "@/types/auth";
 
 interface SessionPageProps {
   params: Promise<{ id: string }>;
@@ -18,14 +20,23 @@ export default async function SessionPage({ params }: SessionPageProps) {
     redirect(`/login?next=/session/${id}`);
   }
 
+  const { data: profile } = await supabase
+    .from("profiles")
+    .select("id, email, full_name, role, created_at")
+    .eq("id", user.id)
+    .single<Profile>();
+
+  const role: UserRole =
+    profile?.role ??
+    (user.user_metadata?.role === "mentor" ? "mentor" : "student");
+
   return (
-    <main className="mx-auto min-h-screen max-w-4xl px-6 py-10">
+    <main className="mx-auto min-h-screen max-w-7xl px-6 py-8">
       <header className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-6">
         <div>
           <h1 className="text-2xl font-bold">Session Room</h1>
           <p className="mt-1 text-sm text-slate-400">
-            Session ID: <code className="text-slate-200">{id}</code> • Signed in
-            as {user.email}
+            Signed in as {profile?.full_name || user.email} ({role})
           </p>
         </div>
         <div className="flex items-center gap-3">
@@ -39,13 +50,7 @@ export default async function SessionPage({ params }: SessionPageProps) {
         </div>
       </header>
 
-      <section className="mt-8 rounded-xl border border-slate-800 bg-slate-900/60 p-6">
-        <p className="text-sm text-slate-300">
-          This route is protected by Next.js middleware. The shared Monaco code
-          editor, chat, and WebRTC video call will be integrated here in upcoming
-          steps.
-        </p>
-      </section>
+      <SessionRoom sessionId={id} userId={user.id} userRole={role} />
     </main>
   );
 }

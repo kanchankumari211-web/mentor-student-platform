@@ -1,7 +1,8 @@
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
+import DashboardSessions from "@/components/DashboardSessions";
 import LogoutButton from "@/components/LogoutButton";
-import type { Profile } from "@/types/auth";
+import type { Profile, UserRole } from "@/types/auth";
 
 export default async function DashboardPage() {
   const supabase = await createClient();
@@ -19,7 +20,9 @@ export default async function DashboardPage() {
     .eq("id", user.id)
     .single<Profile>();
 
-  const role = profile?.role ?? (user.user_metadata?.role as string) ?? "student";
+  const role: UserRole =
+    profile?.role ??
+    (user.user_metadata?.role === "mentor" ? "mentor" : "student");
   const displayName =
     profile?.full_name || (user.user_metadata?.full_name as string) || user.email;
 
@@ -40,16 +43,7 @@ export default async function DashboardPage() {
         <LogoutButton />
       </header>
 
-      <section className="mt-8 rounded-xl border border-slate-800 bg-slate-900/60 p-6">
-        <h2 className="text-lg font-semibold">
-          {role === "mentor" ? "Mentor Workspace" : "Student Workspace"}
-        </h2>
-        <p className="mt-2 text-sm text-slate-400">
-          {role === "mentor"
-            ? "Session creation and management will be added in the next step (Day 3–5)."
-            : "Joining a session via invite link will be added in the next step (Day 3–5)."}
-        </p>
-      </section>
+      <DashboardSessions role={role} />
     </main>
   );
 }
