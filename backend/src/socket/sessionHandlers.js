@@ -94,6 +94,10 @@ function removeSocketFromSession(io, socket) {
   });
 
   if (userWentOffline) {
+    io.to(room).emit("peer-left", {
+      userId: user.id,
+      role: user.role,
+    });
     io.to(room).emit(
       "new-message",
       createSystemMessage(`${getDisplayName(user)} left`)
@@ -239,6 +243,11 @@ export function registerSessionHandlers(io) {
         io.to(room).emit("presence-update", { onlineUsers });
 
         if (userNewlyJoined) {
+          socket.to(room).emit("peer-joined", {
+            userId: user.id,
+            role: user.role,
+            fullName: getDisplayName(user),
+          });
           io.to(room).emit(
             "new-message",
             createSystemMessage(`${getDisplayName(user)} joined`)
@@ -393,6 +402,47 @@ export function registerSessionHandlers(io) {
       } catch (err) {
         replyError(err?.message || "Failed to send message.");
       }
+    });
+
+    // WebRTC 1-on-1 signaling (server only relays; no media processed/stored)
+    socket.on("webrtc-ready", ({ sessionId } = {}) => {
+      if (!sessionId || socket.data.sessionId !== sessionId) return;
+      socket.to(getRoomName(sessionId)).emit("webrtc-ready", {
+        senderId: user.id,
+        role: user.role,
+      });
+    });
+
+    socket.on("webrtc-offer", ({ sessionId, offer } = {}) => {
+      if (!sessionId || socket.data.sessionId !== sessionId || !offer) return;
+      socket.to(getRoomName(sessionId)).emit("webrtc-offer", {
+        offer,
+        senderId: user.id,
+      });
+    });
+
+    socket.on("webrtc-answer", ({ sessionId, answer } = {}) => {
+      if (!sessionId || socket.data.sessionId !== sessionId || !answer) return;
+      socket.to(getRoomName(sessionId)).emit("webrtc-answer", {
+        answer,
+        senderId: user.id,
+      });
+    });
+
+    socket.on("webrtc-ice-candidate", ({ sessionId, candidate } = {}) => {
+      if (!sessionId || socket.data.sessionId !== sessionId || !candidate) return;
+      socket.to(getRoomName(sessionId)).emit("webrtc-ice-candidate", {
+        candidate,
+        senderId: user.id,
+      });
+    });
+
+    socket.on("webrtc-hangup", ({ sessionId } = {}) => {
+      if (!sessionId || socket.data.sessionId !== sessionId) return;
+      socket.to(getRoomName(sessionId)).emit("webrtc-hangup", {
+        senderId: user.id,
+        role: user.role,
+      });
     });
 
     socket.on("disconnect", (reason) => {
