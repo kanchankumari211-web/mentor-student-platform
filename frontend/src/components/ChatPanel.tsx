@@ -1,6 +1,7 @@
 "use client";
 
 import { FormEvent, KeyboardEvent, useEffect, useRef, useState } from "react";
+import type { ConnectionState } from "@/hooks/useSessionSocket";
 import type { ChatMessage } from "@/types/chat";
 import type { SessionStatus } from "@/types/session";
 
@@ -8,7 +9,8 @@ interface ChatPanelProps {
   messages: ChatMessage[];
   currentUserId: string;
   sessionStatus: SessionStatus;
-  connected: boolean;
+  connectionState: ConnectionState;
+  isReplaced: boolean;
   onSendMessage: (
     content: string
   ) => Promise<{ ok?: boolean; error?: string }>;
@@ -24,7 +26,8 @@ export default function ChatPanel({
   messages,
   currentUserId,
   sessionStatus,
-  connected,
+  connectionState,
+  isReplaced,
   onSendMessage,
 }: ChatPanelProps) {
   const [draft, setDraft] = useState("");
@@ -32,7 +35,7 @@ export default function ChatPanel({
   const [sendError, setSendError] = useState<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
-  const isEnded = sessionStatus === "ended";
+  const isReadOnly = sessionStatus === "ended" || isReplaced;
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -40,7 +43,7 @@ export default function ChatPanel({
 
   async function submitMessage() {
     const trimmed = draft.trim();
-    if (!trimmed || sending || isEnded) return;
+    if (!trimmed || sending || isReadOnly) return;
 
     setSendError(null);
     setSending(true);
@@ -68,11 +71,17 @@ export default function ChatPanel({
   }
 
   return (
-    <aside className="flex h-[65vh] min-h-[460px] flex-col overflow-hidden rounded-xl border border-slate-800 bg-slate-900/70">
+    <aside className="flex h-[520px] flex-col overflow-hidden rounded-xl border border-slate-800 bg-slate-900/70">
       <div className="flex items-center justify-between border-b border-slate-800 bg-slate-950/60 px-4 py-3">
         <h3 className="text-sm font-semibold text-slate-100">Session Chat</h3>
         <span className="text-xs text-slate-400">
-          {isEnded ? "Read-only" : connected ? "Live" : "Offline"}
+          {isReadOnly
+            ? "Read-only"
+            : connectionState === "connected"
+              ? "Live"
+              : connectionState === "reconnecting"
+                ? "Reconnecting..."
+                : "Offline"}
         </span>
       </div>
 
@@ -134,9 +143,11 @@ export default function ChatPanel({
         onSubmit={handleFormSubmit}
         className="border-t border-slate-800 bg-slate-950/60 p-3"
       >
-        {isEnded ? (
+        {isReadOnly ? (
           <p className="py-2 text-center text-xs text-slate-500">
-            This session has ended. Chat is read-only.
+            {isReplaced
+              ? "Session opened in another tab. Chat is disabled here."
+              : "This session has ended. Chat is read-only."}
           </p>
         ) : (
           <div className="flex items-end gap-2">

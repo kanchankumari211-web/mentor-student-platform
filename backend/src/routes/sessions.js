@@ -33,6 +33,31 @@ function isValidUuid(id) {
   return UUID_REGEX.test(id);
 }
 
+const MAX_DURATION_MS = env.sessionMaxDurationMinutes * 60 * 1000;
+
+async function expireSessionIfTimedOut(req, session) {
+  if (!session || session.status === "ended") return session;
+
+  const elapsed = Date.now() - new Date(session.created_at).getTime();
+  if (elapsed < MAX_DURATION_MS) return session;
+
+  const { data: ended } = await req.supabase
+    .from("sessions")
+    .update({ status: "ended", ended_at: new Date().toISOString() })
+    .eq("id", session.id)
+    .neq("status", "ended")
+    .select(SESSION_SELECT)
+    .maybeSingle();
+
+  endSessionSockets(
+    req.app.locals.io,
+    session.id,
+    `Session timed out after reaching the ${env.sessionMaxDurationMinutes}-minute limit.`
+  );
+
+  return ended || { ...session, status: "ended" };
+}
+
 router.use(requireAuth);
 
 // POST /api/sessions - mentor creates a session
@@ -82,7 +107,11 @@ router.get("/", async (req, res) => {
     });
   }
 
-  return res.json({ sessions: (data || []).map(formatSession) });
+  const sessions = await Promise.all(
+    (data || []).map((s) => expireSessionIfTimedOut(req, s))
+  );
+
+  return res.json({ sessions: sessions.map(formatSession) });
 });
 
 // GET /api/sessions/:id - session details for participants only
@@ -108,7 +137,8 @@ router.get("/:id", async (req, res) => {
     });
   }
 
-  return res.json({ session: formatSession(data) });
+  const verifiedSession = await expireSessionIfTimedOut(req, data);
+  return res.json({ session: formatSession(verifiedSession) });
 });
 
 // GET /api/sessions/:id/messages - last 50 messages for session participants
@@ -212,7 +242,14 @@ router.post("/:id/join", async (req, res) => {
     });
   }
 
-  return res.json({ session: formatSession(session) });
+  const verifiedSession = await expireSessionIfTimedOut(req, session);
+  if (verifiedSession.status === "ended") {
+    return res.status(400).json({
+      error: "This session has timed out and ended.",
+    });
+  }
+
+  return res.json({ session: formatSession(verifiedSession) });
 });
 
 // POST /api/sessions/:id/end - only the mentor who created it can end it

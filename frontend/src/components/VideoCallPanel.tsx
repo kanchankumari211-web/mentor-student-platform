@@ -25,6 +25,7 @@ interface VideoCallPanelProps {
   userRole: UserRole;
   sessionStatus: SessionStatus;
   connected: boolean;
+  isReplaced: boolean;
   onlineUsers: OnlineUser[];
   emitWebRTCSignal: (
     event: WebRTCSignalEvent,
@@ -64,6 +65,7 @@ export default function VideoCallPanel({
   userRole,
   sessionStatus,
   connected,
+  isReplaced,
   onlineUsers,
   emitWebRTCSignal,
   registerWebRTCHandlers,
@@ -93,6 +95,9 @@ export default function VideoCallPanel({
 
   const sessionStatusRef = useRef(sessionStatus);
   sessionStatusRef.current = sessionStatus;
+
+  const isReplacedRef = useRef(isReplaced);
+  isReplacedRef.current = isReplaced;
 
   const emitSignalRef = useRef(emitWebRTCSignal);
   emitSignalRef.current = emitWebRTCSignal;
@@ -306,12 +311,12 @@ export default function VideoCallPanel({
     closePeerConnection,
   ]);
 
-  // Initialize local camera/mic and clean up on unmount or session end
+  // Initialize local camera/mic and clean up on unmount, session end, or tab replacement
   useEffect(() => {
-    if (sessionStatus === "ended") {
+    if (sessionStatus === "ended" || isReplaced) {
       closePeerConnection();
       stopLocalMedia();
-      setCallState("ended");
+      setCallState(sessionStatus === "ended" ? "ended" : "left");
       return;
     }
 
@@ -337,7 +342,12 @@ export default function VideoCallPanel({
           audio: true,
         });
 
-        if (cancelled || sessionStatusRef.current === "ended" || userLeftCallRef.current) {
+        if (
+          cancelled ||
+          sessionStatusRef.current === "ended" ||
+          isReplacedRef.current ||
+          userLeftCallRef.current
+        ) {
           stream.getTracks().forEach((t) => t.stop());
           return;
         }
@@ -388,6 +398,7 @@ export default function VideoCallPanel({
     };
   }, [
     sessionStatus,
+    isReplaced,
     userRole,
     rejoinNonce,
     closePeerConnection,
@@ -396,14 +407,21 @@ export default function VideoCallPanel({
     handleIncomingOffer,
   ]);
 
-  // Ensure signaling kicks off once socket finishes connecting if media resolved first
+  // Restart WebRTC cleanly after network disconnect -> reconnect
   useEffect(() => {
-    if (
-      !connected ||
-      sessionStatus === "ended" ||
-      userLeftCallRef.current ||
-      !localStreamRef.current
-    ) {
+    if (sessionStatus === "ended" || isReplaced || userLeftCallRef.current) {
+      return;
+    }
+
+    if (!connected) {
+      if (pcRef.current) {
+        closePeerConnection();
+        setCallState("connecting");
+      }
+      return;
+    }
+
+    if (!localStreamRef.current) {
       return;
     }
 
@@ -412,7 +430,15 @@ export default function VideoCallPanel({
     } else if (userRole === "mentor" && isPeerOnline && !pcRef.current) {
       startOffer();
     }
-  }, [connected, sessionStatus, userRole, isPeerOnline, startOffer]);
+  }, [
+    connected,
+    sessionStatus,
+    isReplaced,
+    userRole,
+    isPeerOnline,
+    startOffer,
+    closePeerConnection,
+  ]);
 
   function toggleMic() {
     const stream = localStreamRef.current;
@@ -464,7 +490,7 @@ export default function VideoCallPanel({
           </span>
         </div>
 
-        {sessionStatus !== "ended" && (
+        {sessionStatus !== "ended" && !isReplaced && (
           <div className="flex flex-wrap items-center gap-2">
             {callState === "left" || callState === "permission-denied" ? (
               <button
@@ -517,7 +543,7 @@ export default function VideoCallPanel({
         </div>
       )}
 
-      <div className="relative flex h-64 w-full items-center justify-center bg-slate-950 sm:h-80">
+      <div className="relative flex h-56 w-full items-center justify-center bg-slate-950 md:h-64">
         <video
           ref={remoteVideoRef}
           autoPlay

@@ -1,3 +1,6 @@
+import { env } from "../config/env.js";
+import { authenticateWithSupabaseToken } from "../lib/supabaseAuth.js";
+
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -14,9 +17,19 @@ const ALLOWED_LANGUAGES = new Set([
 const MAX_MESSAGE_LENGTH = 1000;
 const RATE_LIMIT_MAX = 5;
 const RATE_LIMIT_WINDOW_MS = 3000;
+const MAX_DURATION_MS = env.sessionMaxDurationMinutes * 60 * 1000;
+const IDLE_TIMEOUT_MS = env.sessionIdleTimeoutMinutes * 60 * 1000;
 
 // In-memory store per active session:
-// sessionId -> { code: string, language: string, onlineUsers: Map<userId, { userId, role, fullName, sockets: Set<string> }> }
+// sessionId -> {
+//   code: string,
+//   language: string,
+//   createdAt: string,
+//   onlineUsers: Map<userId, { userId, role, fullName, socketId }>,
+//   lastSupabase: SupabaseClient | null,
+//   maxDurationTimer: Timeout | null,
+//   idleTimer: Timeout | null,
+// }
 const sessionStates = new Map();
 
 // Per-user sliding window timestamps for chat rate limiting: userId -> number[]
@@ -65,11 +78,87 @@ function getOnlineUsersList(state) {
   );
 }
 
+function clearSessionTimers(state) {
+  if (state.maxDurationTimer) {
+    clearTimeout(state.maxDurationTimer);
+    state.maxDurationTimer = null;
+  }
+  if (state.idleTimer) {
+    clearTimeout(state.idleTimer);
+    state.idleTimer = null;
+  }
+}
+
+async function autoEndSession(io, sessionId, reason) {
+  const state = sessionStates.get(sessionId);
+  if (!state) return;
+
+  if (state.lastSupabase) {
+    try {
+      const { error } = await state.lastSupabase
+        .from("sessions")
+        .update({
+          status: "ended",
+          ended_at: new Date().toISOString(),
+        })
+        .eq("id", sessionId)
+        .neq("status", "ended");
+
+      if (error) {
+        console.warn(
+          `Could not persist timeout for session ${sessionId}:`,
+          error.message
+        );
+      }
+    } catch (err) {
+      console.warn(
+        `Timeout DB update failed for session ${sessionId}:`,
+        err?.message
+      );
+    }
+  }
+
+  endSessionSockets(io, sessionId, reason);
+}
+
+function scheduleIdleTimeout(io, sessionId, state) {
+  if (state.idleTimer) {
+    clearTimeout(state.idleTimer);
+  }
+  state.idleTimer = setTimeout(() => {
+    autoEndSession(
+      io,
+      sessionId,
+      `Session ended after ${env.sessionIdleTimeoutMinutes} minutes with no participants online.`
+    );
+  }, IDLE_TIMEOUT_MS);
+}
+
+function scheduleMaxDurationTimeout(io, sessionId, state, createdAt) {
+  if (state.maxDurationTimer) {
+    clearTimeout(state.maxDurationTimer);
+  }
+  const elapsed = Date.now() - new Date(createdAt).getTime();
+  const remaining = Math.max(0, MAX_DURATION_MS - elapsed);
+
+  state.maxDurationTimer = setTimeout(() => {
+    autoEndSession(
+      io,
+      sessionId,
+      `Session timed out after reaching the ${env.sessionMaxDurationMinutes}-minute limit.`
+    );
+  }, remaining);
+}
+
 function removeSocketFromSession(io, socket) {
   const sessionId = socket.data.sessionId;
   if (!sessionId) return;
 
   const state = sessionStates.get(sessionId);
+  const room = getRoomName(sessionId);
+  socket.leave(room);
+  socket.data.sessionId = null;
+
   if (!state) return;
 
   const user = socket.data.user;
@@ -77,17 +166,10 @@ function removeSocketFromSession(io, socket) {
   const entry = userId ? state.onlineUsers.get(userId) : null;
   let userWentOffline = false;
 
-  if (entry) {
-    entry.sockets.delete(socket.id);
-    if (entry.sockets.size === 0) {
-      state.onlineUsers.delete(userId);
-      userWentOffline = true;
-    }
+  if (entry && entry.socketId === socket.id) {
+    state.onlineUsers.delete(userId);
+    userWentOffline = true;
   }
-
-  const room = getRoomName(sessionId);
-  socket.leave(room);
-  socket.data.sessionId = null;
 
   io.to(room).emit("presence-update", {
     onlineUsers: getOnlineUsersList(state),
@@ -103,13 +185,28 @@ function removeSocketFromSession(io, socket) {
       createSystemMessage(`${getDisplayName(user)} left`)
     );
   }
+
+  if (state.onlineUsers.size === 0) {
+    scheduleIdleTimeout(io, sessionId, state);
+  }
 }
 
-export function endSessionSockets(io, sessionId) {
+export function endSessionSockets(
+  io,
+  sessionId,
+  reason = "Session ended by mentor."
+) {
   const room = getRoomName(sessionId);
-  sessionStates.delete(sessionId);
+  const state = sessionStates.get(sessionId);
+  if (state) {
+    clearSessionTimers(state);
+    state.onlineUsers.clear();
+    state.lastSupabase = null;
+    sessionStates.delete(sessionId);
+  }
+
   if (io) {
-    io.to(room).emit("session-ended", { sessionId });
+    io.to(room).emit("session-ended", { sessionId, reason });
     setTimeout(() => {
       io.in(room).disconnectSockets(true);
     }, 50);
@@ -121,6 +218,22 @@ export function registerSessionHandlers(io) {
     const user = socket.data.user;
     console.log(`Socket connected: ${socket.id} (user: ${user.id})`);
     socket.emit("authenticated", { user });
+
+    socket.on("refresh-auth", async ({ token } = {}) => {
+      if (typeof token !== "string" || !token.trim()) return;
+      try {
+        const { supabase } = await authenticateWithSupabaseToken(token.trim());
+        socket.data.supabase = supabase;
+        const state = socket.data.sessionId
+          ? sessionStates.get(socket.data.sessionId)
+          : null;
+        if (state) {
+          state.lastSupabase = supabase;
+        }
+      } catch {
+        // Ignore invalid refresh token attempts; next reconnect will reject
+      }
+    });
 
     socket.on("join-session", async (payload, ack) => {
       try {
@@ -136,7 +249,9 @@ export function registerSessionHandlers(io) {
 
         const { data: session, error } = await socket.data.supabase
           .from("sessions")
-          .select("id, mentor_id, student_id, status, language, code_content")
+          .select(
+            "id, mentor_id, student_id, status, language, code_content, created_at"
+          )
           .eq("id", sessionId)
           .maybeSingle();
 
@@ -160,8 +275,22 @@ export function registerSessionHandlers(io) {
 
         if (session.status === "ended") {
           const message = "This session has already ended.";
-          socket.emit("session-error", { message });
+          socket.emit("session-ended", { sessionId, reason: message });
           if (typeof ack === "function") ack({ error: message });
+          return;
+        }
+
+        const elapsedMs = Date.now() - new Date(session.created_at).getTime();
+        if (elapsedMs >= MAX_DURATION_MS) {
+          const reason = `Session timed out after reaching the ${env.sessionMaxDurationMinutes}-minute limit.`;
+          await socket.data.supabase
+            .from("sessions")
+            .update({ status: "ended", ended_at: new Date().toISOString() })
+            .eq("id", sessionId)
+            .neq("status", "ended");
+          endSessionSockets(io, sessionId, reason);
+          socket.emit("session-ended", { sessionId, reason });
+          if (typeof ack === "function") ack({ error: reason });
           return;
         }
 
@@ -177,9 +306,20 @@ export function registerSessionHandlers(io) {
           state = {
             code: session.code_content ?? "",
             language: initialLanguage,
+            createdAt: session.created_at,
             onlineUsers: new Map(),
+            lastSupabase: socket.data.supabase,
+            maxDurationTimer: null,
+            idleTimer: null,
           };
           sessionStates.set(sessionId, state);
+          scheduleMaxDurationTimeout(io, sessionId, state, session.created_at);
+        } else {
+          state.lastSupabase = socket.data.supabase;
+          if (state.idleTimer) {
+            clearTimeout(state.idleTimer);
+            state.idleTimer = null;
+          }
         }
 
         const { data: historyRows, error: historyError } =
@@ -212,26 +352,39 @@ export function registerSessionHandlers(io) {
           }));
 
         const room = getRoomName(sessionId);
+
+        // Enforce one active tab/connection per user per session by replacing any older socket
+        const existingEntry = state.onlineUsers.get(user.id);
+        let userNewlyJoined = false;
+        if (existingEntry && existingEntry.socketId !== socket.id) {
+          const oldSocket = io.sockets.sockets.get(existingEntry.socketId);
+          if (oldSocket) {
+            oldSocket.data.replaced = true;
+            oldSocket.emit("session-replaced", {
+              message:
+                "You opened this session in another tab. This tab has been disconnected.",
+            });
+            oldSocket.leave(room);
+            oldSocket.data.sessionId = null;
+            setTimeout(() => oldSocket.disconnect(true), 50);
+          }
+        } else if (!existingEntry) {
+          userNewlyJoined = true;
+        }
+
         socket.join(room);
         socket.data.sessionId = sessionId;
+        socket.data.replaced = false;
 
-        const existingUser = state.onlineUsers.get(user.id);
-        let userNewlyJoined = false;
-        if (existingUser) {
-          existingUser.sockets.add(socket.id);
-        } else {
-          userNewlyJoined = true;
-          state.onlineUsers.set(user.id, {
-            userId: user.id,
-            role: user.role,
-            fullName: getDisplayName(user),
-            sockets: new Set([socket.id]),
-          });
-        }
+        state.onlineUsers.set(user.id, {
+          userId: user.id,
+          role: user.role,
+          fullName: getDisplayName(user),
+          socketId: socket.id,
+        });
 
         const onlineUsers = getOnlineUsersList(state);
 
-        // Send latest code, language, presence, and last 50 messages to the joining socket
         socket.emit("session-state", {
           code: state.code,
           language: state.language,
@@ -239,7 +392,6 @@ export function registerSessionHandlers(io) {
           messages,
         });
 
-        // Notify everyone in the room of updated presence
         io.to(room).emit("presence-update", { onlineUsers });
 
         if (userNewlyJoined) {
@@ -344,7 +496,6 @@ export function registerSessionHandlers(io) {
           );
         }
 
-        // Verify participant membership and that session is not ended
         const { data: session, error: sessionError } =
           await socket.data.supabase
             .from("sessions")
@@ -447,7 +598,17 @@ export function registerSessionHandlers(io) {
 
     socket.on("disconnect", (reason) => {
       console.log(`Socket disconnected: ${socket.id} (${reason})`);
-      removeSocketFromSession(io, socket);
+      const now = Date.now();
+      const recent = (messageRateMap.get(user.id) || []).filter(
+        (ts) => now - ts < RATE_LIMIT_WINDOW_MS
+      );
+      if (recent.length === 0) {
+        messageRateMap.delete(user.id);
+      }
+      if (!socket.data.replaced) {
+        removeSocketFromSession(io, socket);
+      }
+      socket.data.supabase = null;
     });
   });
 }

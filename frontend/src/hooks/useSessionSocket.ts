@@ -11,6 +11,12 @@ import type { SessionStatus } from "@/types/session";
 const BACKEND_URL =
   process.env.NEXT_PUBLIC_BACKEND_URL || "http://localhost:5000";
 
+export type ConnectionState =
+  | "connecting"
+  | "connected"
+  | "reconnecting"
+  | "disconnected";
+
 export interface OnlineUser {
   userId: string;
   role: UserRole;
@@ -47,7 +53,7 @@ interface UseSessionSocketOptions {
   sessionId: string;
   userRole: UserRole;
   sessionStatus: SessionStatus | null;
-  onSessionEnded: () => void;
+  onSessionEnded: (reason?: string) => void;
   onPeerOnline?: () => void;
 }
 
@@ -58,17 +64,20 @@ export function useSessionSocket({
   onSessionEnded,
   onPeerOnline,
 }: UseSessionSocketOptions) {
-  const [connected, setConnected] = useState(false);
+  const [connectionState, setConnectionState] =
+    useState<ConnectionState>("connecting");
   const [onlineUsers, setOnlineUsers] = useState<OnlineUser[]>([]);
   const [language, setLanguage] = useState("javascript");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [socketError, setSocketError] = useState<string | null>(null);
+  const [replacedMessage, setReplacedMessage] = useState<string | null>(null);
 
   const socketRef = useRef<Socket | null>(null);
   const remoteCodeHandlerRef = useRef<((code: string) => void) | null>(null);
   const pendingCodeRef = useRef<string | null>(null);
   const webrtcHandlersRef = useRef<WebRTCSignalingHandlers | null>(null);
   const peerWasOnlineRef = useRef(false);
+  const replacedRef = useRef(false);
 
   const onSessionEndedRef = useRef(onSessionEnded);
   onSessionEndedRef.current = onSessionEnded;
@@ -101,9 +110,12 @@ export function useSessionSocket({
     }
 
     if (sessionStatus === "ended") {
-      socketRef.current?.disconnect();
-      socketRef.current = null;
-      setConnected(false);
+      if (socketRef.current) {
+        socketRef.current.removeAllListeners();
+        socketRef.current.disconnect();
+        socketRef.current = null;
+      }
+      setConnectionState("disconnected");
       setOnlineUsers([]);
 
       let cancelled = false;
@@ -122,6 +134,10 @@ export function useSessionSocket({
 
     let cancelled = false;
     let socket: Socket | null = null;
+    let unsubscribeAuth: (() => void) | null = null;
+    replacedRef.current = false;
+    setReplacedMessage(null);
+    setConnectionState("connecting");
 
     async function connectSocket() {
       const supabase = createClient();
@@ -132,6 +148,7 @@ export function useSessionSocket({
       if (cancelled) return;
 
       if (!session?.access_token) {
+        setConnectionState("disconnected");
         setSocketError("Missing auth token for real-time session.");
         return;
       }
@@ -139,8 +156,23 @@ export function useSessionSocket({
       socket = io(BACKEND_URL, {
         auth: { token: session.access_token },
         transports: ["websocket", "polling"],
+        reconnection: true,
+        reconnectionAttempts: Infinity,
+        reconnectionDelay: 1000,
+        reconnectionDelayMax: 5000,
       });
       socketRef.current = socket;
+
+      const { data: authListener } = supabase.auth.onAuthStateChange(
+        (_event, nextSession) => {
+          if (!socket || !nextSession?.access_token) return;
+          socket.auth = { token: nextSession.access_token };
+          if (socket.connected) {
+            socket.emit("refresh-auth", { token: nextSession.access_token });
+          }
+        }
+      );
+      unsubscribeAuth = () => authListener.subscription.unsubscribe();
 
       const handlePresence = (users: OnlineUser[]) => {
         setOnlineUsers(users);
@@ -162,22 +194,47 @@ export function useSessionSocket({
       };
 
       socket.on("connect", () => {
-        setConnected(true);
+        setConnectionState("connected");
         setSocketError(null);
         socket?.emit("join-session", { sessionId });
       });
 
       socket.on("disconnect", () => {
-        setConnected(false);
+        if (replacedRef.current) {
+          setConnectionState("disconnected");
+        } else {
+          setConnectionState("reconnecting");
+        }
+      });
+
+      socket.io.on("reconnect_attempt", () => {
+        if (!replacedRef.current) {
+          setConnectionState("reconnecting");
+        }
       });
 
       socket.on("connect_error", (err) => {
-        setConnected(false);
-        setSocketError(err?.message || "Socket connection failed.");
+        if (!replacedRef.current) {
+          setConnectionState("reconnecting");
+          setSocketError(
+            err?.message || "Network connection lost. Reconnecting..."
+          );
+        }
       });
 
       socket.on("session-error", ({ message }: { message?: string }) => {
         setSocketError(message || "Session room error.");
+      });
+
+      socket.on("session-replaced", ({ message }: { message?: string }) => {
+        replacedRef.current = true;
+        setReplacedMessage(
+          message ||
+            "You opened this session in another tab. This tab has been disconnected."
+        );
+        setConnectionState("disconnected");
+        setOnlineUsers([]);
+        socket?.disconnect();
       });
 
       socket.on(
@@ -273,10 +330,10 @@ export function useSessionSocket({
         }
       );
 
-      socket.on("session-ended", () => {
-        setConnected(false);
+      socket.on("session-ended", ({ reason }: { reason?: string } = {}) => {
+        setConnectionState("disconnected");
         setOnlineUsers([]);
-        onSessionEndedRef.current();
+        onSessionEndedRef.current(reason);
       });
     }
 
@@ -284,13 +341,19 @@ export function useSessionSocket({
 
     return () => {
       cancelled = true;
-      socket?.disconnect();
+      unsubscribeAuth?.();
+      if (socket) {
+        socket.io.off("reconnect_attempt");
+        socket.removeAllListeners();
+        socket.disconnect();
+      }
       socketRef.current = null;
     };
   }, [sessionId, sessionStatus, userRole]);
 
   const emitCodeChange = useCallback(
     (code: string) => {
+      if (replacedRef.current) return;
       socketRef.current?.emit("code-change", { sessionId, code });
     },
     [sessionId]
@@ -298,6 +361,7 @@ export function useSessionSocket({
 
   const emitLanguageChange = useCallback(
     (nextLanguage: string) => {
+      if (replacedRef.current) return;
       setLanguage(nextLanguage);
       socketRef.current?.emit("language-change", {
         sessionId,
@@ -309,6 +373,7 @@ export function useSessionSocket({
 
   const emitWebRTCSignal = useCallback(
     (event: WebRTCSignalEvent, payload?: Record<string, unknown>) => {
+      if (replacedRef.current) return;
       socketRef.current?.emit(event, { sessionId, ...(payload ?? {}) });
     },
     [sessionId]
@@ -317,9 +382,13 @@ export function useSessionSocket({
   const sendMessage = useCallback(
     (content: string): Promise<{ ok?: boolean; error?: string }> => {
       return new Promise((resolve) => {
+        if (replacedRef.current) {
+          resolve({ error: "This tab was replaced by another connection." });
+          return;
+        }
         const socket = socketRef.current;
         if (!socket || !socket.connected) {
-          resolve({ error: "Not connected to session chat." });
+          resolve({ error: "Not connected to session chat. Reconnecting..." });
           return;
         }
         socket.emit(
@@ -335,11 +404,14 @@ export function useSessionSocket({
   );
 
   return {
-    connected,
+    connected: connectionState === "connected",
+    connectionState,
     onlineUsers,
     language,
     messages,
     socketError,
+    replacedMessage,
+    isReplaced: Boolean(replacedMessage),
     emitCodeChange,
     emitLanguageChange,
     emitWebRTCSignal,

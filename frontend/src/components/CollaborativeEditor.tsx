@@ -2,7 +2,7 @@
 
 import { ChangeEvent, useCallback, useEffect, useRef } from "react";
 import Editor, { type OnMount } from "@monaco-editor/react";
-import type { OnlineUser } from "@/hooks/useSessionSocket";
+import type { ConnectionState, OnlineUser } from "@/hooks/useSessionSocket";
 import { EDITOR_LANGUAGES } from "@/lib/editorLanguages";
 import type { UserRole } from "@/types/auth";
 import type { SessionStatus } from "@/types/session";
@@ -12,7 +12,8 @@ const THROTTLE_MS = 150;
 interface CollaborativeEditorProps {
   userRole: UserRole;
   sessionStatus: SessionStatus;
-  connected: boolean;
+  connectionState: ConnectionState;
+  isReplaced: boolean;
   onlineUsers: OnlineUser[];
   language: string;
   socketError: string | null;
@@ -24,7 +25,8 @@ interface CollaborativeEditorProps {
 export default function CollaborativeEditor({
   userRole,
   sessionStatus,
-  connected,
+  connectionState,
+  isReplaced,
   onlineUsers,
   language,
   socketError,
@@ -32,6 +34,7 @@ export default function CollaborativeEditor({
   onEmitLanguageChange,
   registerRemoteCodeHandler,
 }: CollaborativeEditorProps) {
+  const isReadOnly = sessionStatus === "ended" || isReplaced;
   const editorRef = useRef<Parameters<OnMount>[0] | null>(null);
   const isRemoteUpdateRef = useRef(false);
   const pendingRemoteCodeRef = useRef<string | null>(null);
@@ -118,7 +121,7 @@ export default function CollaborativeEditor({
   };
 
   function handleEditorChange(value: string | undefined) {
-    if (isRemoteUpdateRef.current || sessionStatus === "ended") return;
+    if (isRemoteUpdateRef.current || isReadOnly) return;
 
     const nextCode = value ?? "";
     latestCodeRef.current = nextCode;
@@ -164,7 +167,7 @@ export default function CollaborativeEditor({
             id="editor-language"
             value={language}
             onChange={handleLanguageChange}
-            disabled={sessionStatus === "ended"}
+            disabled={isReadOnly}
             className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-100 outline-none focus:border-indigo-500 disabled:opacity-50"
           >
             {EDITOR_LANGUAGES.map((lang) => (
@@ -178,17 +181,31 @@ export default function CollaborativeEditor({
         <div className="flex flex-wrap items-center gap-3 text-xs">
           <span
             className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-medium ${
-              connected
+              connectionState === "connected"
                 ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
-                : "border-slate-700 bg-slate-900 text-slate-400"
+                : connectionState === "reconnecting" ||
+                    connectionState === "connecting"
+                  ? "border-amber-500/40 bg-amber-500/10 text-amber-300"
+                  : "border-slate-700 bg-slate-900 text-slate-400"
             }`}
           >
             <span
               className={`h-1.5 w-1.5 rounded-full ${
-                connected ? "bg-emerald-400" : "bg-slate-500"
+                connectionState === "connected"
+                  ? "bg-emerald-400"
+                  : connectionState === "reconnecting" ||
+                      connectionState === "connecting"
+                    ? "bg-amber-400"
+                    : "bg-slate-500"
               }`}
             />
-            {connected ? "Connected" : "Disconnected"}
+            {connectionState === "connected"
+              ? "Connected"
+              : connectionState === "reconnecting"
+                ? "Reconnecting..."
+                : connectionState === "connecting"
+                  ? "Connecting..."
+                  : "Disconnected"}
           </span>
 
           <span
@@ -214,7 +231,7 @@ export default function CollaborativeEditor({
         </div>
       )}
 
-      <div className="h-[65vh] min-h-[460px] w-full">
+      <div className="h-[520px] w-full">
         <Editor
           height="100%"
           width="100%"
@@ -224,7 +241,7 @@ export default function CollaborativeEditor({
           onMount={handleEditorMount}
           onChange={handleEditorChange}
           options={{
-            readOnly: sessionStatus === "ended",
+            readOnly: isReadOnly,
             minimap: { enabled: false },
             fontSize: 14,
             tabSize: 2,
