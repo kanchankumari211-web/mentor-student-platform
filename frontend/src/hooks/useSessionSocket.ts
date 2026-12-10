@@ -3,13 +3,28 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { io, type Socket } from "socket.io-client";
 import { fetchSessionMessages } from "@/lib/api/sessions";
+import { getBackendUrl } from "@/lib/config";
 import { createClient } from "@/lib/supabase/client";
 import type { UserRole } from "@/types/auth";
 import type { ChatMessage } from "@/types/chat";
 import type { SessionStatus } from "@/types/session";
 
-const BACKEND_URL =
-  process.env.NEXT_PUBLIC_BACKEND_URL || "http://localhost:5000";
+function formatSocketError(message?: string): string {
+  if (!message) {
+    return "Cannot reach the server. Please try again in a moment.";
+  }
+  const lower = message.toLowerCase();
+  if (
+    lower.includes("xhr poll error") ||
+    lower.includes("websocket error") ||
+    lower.includes("failed to fetch") ||
+    lower.includes("timeout") ||
+    lower.includes("network")
+  ) {
+    return "Cannot reach the server. Please try again in a moment.";
+  }
+  return message;
+}
 
 export type ConnectionState =
   | "connecting"
@@ -153,7 +168,20 @@ export function useSessionSocket({
         return;
       }
 
-      socket = io(BACKEND_URL, {
+      let backendUrl: string;
+      try {
+        backendUrl = getBackendUrl();
+      } catch (err) {
+        setConnectionState("disconnected");
+        setSocketError(
+          err instanceof Error
+            ? err.message
+            : "Backend server URL is not configured."
+        );
+        return;
+      }
+
+      socket = io(backendUrl, {
         auth: { token: session.access_token },
         transports: ["websocket", "polling"],
         reconnection: true,
@@ -216,9 +244,7 @@ export function useSessionSocket({
       socket.on("connect_error", (err) => {
         if (!replacedRef.current) {
           setConnectionState("reconnecting");
-          setSocketError(
-            err?.message || "Network connection lost. Reconnecting..."
-          );
+          setSocketError(formatSocketError(err?.message));
         }
       });
 

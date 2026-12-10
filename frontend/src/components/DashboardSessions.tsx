@@ -20,15 +20,21 @@ export default function DashboardSessions({ role }: DashboardSessionsProps) {
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const loadSessions = useCallback(async () => {
-    setError(null);
+    setLoadError(null);
+    setLoading(true);
     try {
       const list = await fetchSessions();
       setSessions(list);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load sessions.");
+      setLoadError(
+        err instanceof Error
+          ? err.message
+          : "Cannot reach the server. Please try again in a moment."
+      );
     } finally {
       setLoading(false);
     }
@@ -40,15 +46,18 @@ export default function DashboardSessions({ role }: DashboardSessionsProps) {
 
   async function handleCreateSession(e: FormEvent) {
     e.preventDefault();
-    setError(null);
+    setActionError(null);
     setCreating(true);
     try {
       const created = await createSession(title.trim() || undefined);
       setTitle("");
+      setLoadError(null);
       setSessions((prev) => [created, ...prev]);
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Failed to create session."
+      setActionError(
+        err instanceof Error
+          ? err.message
+          : "Cannot reach the server. Please try again in a moment."
       );
     } finally {
       setCreating(false);
@@ -128,10 +137,17 @@ export default function DashboardSessions({ role }: DashboardSessionsProps) {
         </section>
       )}
 
-      {error && (
-        <p className="rounded-lg border border-red-500/40 bg-red-500/10 px-4 py-2.5 text-sm text-red-300">
-          {error}
-        </p>
+      {actionError && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-500/40 bg-red-500/10 px-4 py-3 text-sm text-red-300">
+          <span>{actionError}</span>
+          <button
+            type="button"
+            onClick={() => setActionError(null)}
+            className="text-xs font-medium text-red-200 hover:underline"
+          >
+            Dismiss
+          </button>
+        </div>
       )}
 
       <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-6">
@@ -140,20 +156,37 @@ export default function DashboardSessions({ role }: DashboardSessionsProps) {
           <button
             type="button"
             onClick={loadSessions}
-            className="text-xs font-medium text-slate-400 hover:text-slate-200"
+            disabled={loading}
+            className="text-xs font-medium text-slate-400 hover:text-slate-200 disabled:opacity-50"
           >
-            Refresh
+            {loading ? "Refreshing..." : "Refresh"}
           </button>
         </div>
 
         {loading ? (
-          <p className="mt-4 text-sm text-slate-400">Loading sessions...</p>
+          <div className="mt-5 flex items-center gap-3 text-sm text-slate-400">
+            <span className="h-4 w-4 animate-spin rounded-full border-2 border-indigo-400 border-t-transparent" />
+            Loading sessions...
+          </div>
+        ) : loadError ? (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-500/40 bg-red-500/10 p-4 text-sm text-red-300">
+            <span>{loadError}</span>
+            <button
+              type="button"
+              onClick={loadSessions}
+              className="rounded-lg bg-red-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-red-500"
+            >
+              Retry
+            </button>
+          </div>
         ) : sessions.length === 0 ? (
-          <p className="mt-4 text-sm text-slate-400">
-            {role === "mentor"
-              ? "No sessions yet. Click Create Session above to start one."
-              : "You haven't joined any sessions yet."}
-          </p>
+          <div className="mt-4 rounded-lg border border-dashed border-slate-800 bg-slate-950/40 p-6 text-center">
+            <p className="text-sm text-slate-400">
+              {role === "mentor"
+                ? "No sessions yet. Create your first session above to get an invite link."
+                : "You haven't joined any sessions yet. Paste an invite link above to get started."}
+            </p>
+          </div>
         ) : (
           <ul className="mt-4 space-y-3">
             {sessions.map((session) => (

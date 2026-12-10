@@ -154,7 +154,7 @@ export default function SessionRoom({
             onClick={loadOrJoinSession}
             className="rounded-lg bg-slate-800 px-4 py-2 text-sm text-slate-100 hover:bg-slate-700"
           >
-            Try Again
+            Retry
           </button>
           <Link
             href="/dashboard"

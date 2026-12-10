@@ -1,9 +1,7 @@
+import { getBackendUrl } from "@/lib/config";
 import { createClient } from "@/lib/supabase/client";
 import type { ChatMessage } from "@/types/chat";
 import type { Session } from "@/types/session";
-
-const BACKEND_URL =
-  process.env.NEXT_PUBLIC_BACKEND_URL || "http://localhost:5000";
 
 export class ApiError extends Error {
   status: number;
@@ -29,15 +27,24 @@ async function getAccessToken(): Promise<string> {
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const token = await getAccessToken();
+  const backendUrl = getBackendUrl();
 
-  const res = await fetch(`${BACKEND_URL}${path}`, {
-    ...init,
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${token}`,
-      ...(init?.headers ?? {}),
-    },
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${backendUrl}${path}`, {
+      ...init,
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+        ...(init?.headers ?? {}),
+      },
+    });
+  } catch {
+    throw new ApiError(
+      "Cannot reach the server. Please try again in a moment.",
+      0
+    );
+  }
 
   const body = await res.json().catch(() => ({}));
   if (!res.ok) {
