@@ -1,3 +1,9 @@
+#**Live Demo:** https://aapka-url.vercel.app
+**Demo Video:** (link yahan daalna)
+**GitHub:** https://github.com/kanchankumari211-web/mentor-student-platform
+
+---
+
 # 1-on-1 Mentor–Student Platform
 
 A web-based 1-on-1 live coding mentorship platform where a mentor and a student can meet in a private session room with a real-time shared code editor, integrated session chat, and peer-to-peer WebRTC video calling.
