@@ -133,9 +133,13 @@ Open [http://localhost:3000](http://localhost:3000).
 
 > Add screenshots of your deployed app here before presenting or submitting:
 
-- **Landing & Auth:** `![Landing Page](documentation/screenshots/landing.png)` *(placeholder)*
-- **Mentor / Student Dashboard:** `![Dashboard](documentation/screenshots/dashboard.png)` *(placeholder)*
-- **Live Session (Video + Editor + Chat):** `![Session Room](documentation/screenshots/session-room.png)` *(placeholder)*
+- **Landing & Auth:** <img width="1345" height="687" alt="landing png " src="https://github.com/user-attachments/assets/89de7bf5-8bca-497e-bd69-484fb23bb9f6" />
+
+- **Mentor / Student Dashboard:** <img width="1336" height="693" alt="dashboard png" src="https://github.com/user-attachments/assets/f50c19b2-3485-436f-ab80-82c2316a573a" />
+  
+- **Live Session (Video + Editor + Chat):** <img width="1333" height="684" alt="editor png" src="https://github.com/user-attachments/assets/0fb5b32e-6c54-467d-8ba3-a180d6cb2f17" />
+<img width="1335" height="695" alt="session-room png" src="https://github.com/user-attachments/assets/1830b551-7f3b-46e0-af18-e9df999395c6" />
+
 
 ---
 
